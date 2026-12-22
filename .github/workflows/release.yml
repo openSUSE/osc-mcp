@@ -1,0 +1,70 @@
+name: release
+
+on:
+  release:
+    types: [created]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build binaries
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          set -eu
+          mkdir -p dist
+          ext=""
+          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+          for cmd in . ./tools/parse_log ./tools/write-report; do
+            name="$(basename "$cmd")"
+            if [ "$cmd" = "." ]; then name="osc-mcp"; fi
+            echo "Building $name for $GOOS/$GOARCH"
+            go build -trimpath -ldflags "-s -w" -o "dist/${name}${ext}" "$cmd"
+          done
+
+      - name: Package archives
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          os="${{ matrix.goos }}"
+          arch="${{ matrix.goarch }}"
+          base="osc-mcp_${version}_${os}_${arch}"
+          tar -czf "${base}.tar.gz" -C dist .
+          echo "ASSET=${base}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ASSET }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
