@@ -7,10 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -123,8 +122,16 @@ func (cred *OSCCredentials) ListSrcFiles(ctx context.Context, req *mcp.CallToolR
 
 	if params.Filename != "" {
 		if params.Local {
-			filePath := filepath.Join(cred.TempDir, params.ProjectName, params.PackageName, params.Filename)
-			content, err := os.ReadFile(filePath)
+			rel, err := cred.workdirJoin(params.ProjectName, params.PackageName)
+			if err != nil {
+				return nil, nil, err
+			}
+			pkgRoot, _, err := cred.openWorkdirRel(rel)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer pkgRoot.Close()
+			content, err := pkgRoot.ReadFile(params.Filename)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to read local file %s: %w", params.Filename, err)
 			}
@@ -140,7 +147,7 @@ func (cred *OSCCredentials) ListSrcFiles(ctx context.Context, req *mcp.CallToolR
 				}
 			}
 
-			info, err := os.Stat(filePath)
+			info, err := pkgRoot.Stat(params.Filename)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to get file info for %s: %w", params.Filename, err)
 			}
@@ -258,8 +265,16 @@ func (cred *OSCCredentials) ListSrcFiles(ctx context.Context, req *mcp.CallToolR
 			remoteFilesMap[rf.Name] = rf
 		}
 
-		packagePath := filepath.Join(cred.TempDir, params.ProjectName, params.PackageName)
-		entries, err := os.ReadDir(packagePath)
+		rel, err := cred.workdirJoin(params.ProjectName, params.PackageName)
+		if err != nil {
+			return nil, nil, err
+		}
+		pkgRoot, packagePath, err := cred.openWorkdirRel(rel)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer pkgRoot.Close()
+		entries, err := fs.ReadDir(pkgRoot.FS(), ".")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to read local package directory %s: %w", packagePath, err)
 		}
@@ -279,13 +294,12 @@ func (cred *OSCCredentials) ListSrcFiles(ctx context.Context, req *mcp.CallToolR
 				continue
 			}
 
-			filePath := filepath.Join(packagePath, entry.Name())
 			info, err := entry.Info()
 			if err != nil {
 				continue
 			}
 
-			file, err := os.Open(filePath)
+			file, err := pkgRoot.Open(entry.Name())
 			if err != nil {
 				continue
 			}
@@ -316,7 +330,7 @@ func (cred *OSCCredentials) ListSrcFiles(ctx context.Context, req *mcp.CallToolR
 				}
 
 				if isCmdFile {
-					content, err := os.ReadFile(filePath)
+					content, err := pkgRoot.ReadFile(entry.Name())
 					if err == nil {
 						f.Content = string(content)
 					}

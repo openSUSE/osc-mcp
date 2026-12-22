@@ -95,6 +95,13 @@ func (cred OSCCredentials) Create(ctx context.Context, req *mcp.CallToolRequest,
 	if projectName == "" {
 		projectName = fmt.Sprintf("home:%s:osc-mpc:%s", cred.Name, req.Session.ID())
 	}
+	pkgRel, err := cred.workdirJoin(projectName, params.PackageName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !safeName(params.PackageName) {
+		return nil, nil, fmt.Errorf("invalid package name: %s", params.PackageName)
+	}
 	defaults, err := ReadDefaults()
 	if err != nil {
 		return nil, nil, err
@@ -150,6 +157,12 @@ func (cred OSCCredentials) Create(ctx context.Context, req *mcp.CallToolRequest,
 		}
 
 	}
+	// write the generated files only through the confined package root
+	pkgRoot, _, err := cred.openWorkdirRel(pkgRel)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer pkgRoot.Close()
 	projectDir := filepath.Join(cred.TempDir, projectName)
 	result := CreateBundleResult{
 		Project:        projectName,
@@ -178,13 +191,13 @@ func (cred OSCCredentials) Create(ctx context.Context, req *mcp.CallToolRequest,
 		packageDir := filepath.Join(projectDir, params.PackageName)
 		specFilePath := filepath.Join(packageDir, params.PackageName+".spec")
 
-		if _, err := os.Stat(specFilePath); err == nil && !params.Overwrite {
+		if _, err := pkgRoot.Stat(params.PackageName + ".spec"); err == nil && !params.Overwrite {
 			return nil, nil, fmt.Errorf("spec file '%s' already exists. Use overwrite option to force.", specFilePath)
 		} else if err != nil && !os.IsNotExist(err) {
 			return nil, nil, fmt.Errorf("failed to check spec file existence: %w", err)
 		}
 
-		err = os.WriteFile(specFilePath, []byte(specContent), 0644)
+		err = pkgRoot.WriteFile(params.PackageName+".spec", []byte(specContent), 0644)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to write spec file: %w", err)
 		}
@@ -204,14 +217,14 @@ func (cred OSCCredentials) Create(ctx context.Context, req *mcp.CallToolRequest,
 		packageDir := filepath.Join(projectDir, params.PackageName)
 		serviceFilePath := filepath.Join(packageDir, "_service")
 
-		if _, err := os.Stat(serviceFilePath); err == nil && !params.Overwrite {
+		if _, err := pkgRoot.Stat("_service"); err == nil && !params.Overwrite {
 			return nil, nil, fmt.Errorf("service file '%s' already exists. Use overwrite option to force.", serviceFilePath)
 		} else if err != nil && !os.IsNotExist(err) {
 			return nil, nil, fmt.Errorf("failed to check service file existence: %w", err)
 		}
 
 		finalServiceContent := "<services>\n" + strings.Join(serviceContents, "\n") + "\n</services>"
-		err = os.WriteFile(serviceFilePath, []byte(finalServiceContent), 0644)
+		err = pkgRoot.WriteFile("_service", []byte(finalServiceContent), 0644)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to write _service file: %w", err)
 		}

@@ -8,12 +8,12 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -92,6 +92,13 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 	if params.Directory == "" {
 		return nil, CommitResult{}, fmt.Errorf("directory must be specified")
 	}
+	// only directories inside the working directory can be committed, all
+	// file access goes through pkgRoot which refuses paths leading out of it
+	pkgRoot, pkgDir, err := cred.openWorkdirDir(params.Directory)
+	if err != nil {
+		return nil, CommitResult{}, err
+	}
+	defer pkgRoot.Close()
 	progressToken := req.Params.GetProgressToken()
 
 	if !cred.useInternalCommit {
@@ -106,7 +113,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 
 		statusCmdline := append(baseCmdline, "status")
 		oscStatusCmd := exec.CommandContext(ctx, statusCmdline[0], statusCmdline[1:]...)
-		oscStatusCmd.Dir = params.Directory
+		oscStatusCmd.Dir = pkgDir
 		slog.Debug("running osc status", slog.String("command", oscStatusCmd.String()), slog.String("dir", params.Directory))
 		statusOutput, err := oscStatusCmd.CombinedOutput()
 		if err != nil {
@@ -138,7 +145,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 			addCmdline := append(baseCmdline, "add")
 			addCmdline = append(addCmdline, filesToAdd...)
 			oscAddCmd := exec.CommandContext(ctx, addCmdline[0], addCmdline[1:]...)
-			oscAddCmd.Dir = params.Directory
+			oscAddCmd.Dir = pkgDir
 			slog.Debug("running osc add", slog.String("command", oscAddCmd.String()), slog.String("dir", params.Directory))
 			output, err := oscAddCmd.CombinedOutput()
 			if err != nil {
@@ -152,7 +159,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 			deleteCmdline := append(baseCmdline, "remove", "-f")
 			deleteCmdline = append(deleteCmdline, filesToRemove...)
 			oscDeleteCmd := exec.CommandContext(ctx, deleteCmdline[0], deleteCmdline[1:]...)
-			oscDeleteCmd.Dir = params.Directory
+			oscDeleteCmd.Dir = pkgDir
 			slog.Debug("running osc remove", slog.String("command", oscDeleteCmd.String()), slog.String("dir", params.Directory))
 			output, err := oscDeleteCmd.CombinedOutput()
 			if err != nil {
@@ -165,7 +172,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 		cmdline := append(baseCmdline, "commit", "-m", params.Message)
 
 		oscCmd := exec.CommandContext(ctx, cmdline[0], cmdline[1:]...)
-		oscCmd.Dir = params.Directory
+		oscCmd.Dir = pkgDir
 
 		stdout, err := oscCmd.StdoutPipe()
 		if err != nil {
@@ -226,17 +233,17 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 	projectName := params.ProjectName
 	bundleName := params.BundleName
 	if projectName == "" {
-		projectName = filepath.Base(filepath.Dir(params.Directory))
+		projectName = filepath.Base(filepath.Dir(pkgDir))
 	}
 	if bundleName == "" {
-		bundleName = filepath.Base(params.Directory)
+		bundleName = filepath.Base(pkgDir)
 	}
 	if projectName == "" || bundleName == "" {
 		return nil, CommitResult{}, fmt.Errorf("could not determine project and package name from directory: %s", params.Directory)
 	}
 	if !params.SkipChangesCreation {
 		var changesFile string
-		if changesFiles, _ := filepath.Glob(path.Join(params.Directory, "*changes")); len(changesFiles) > 0 {
+		if changesFiles, _ := fs.Glob(pkgRoot.FS(), "*changes"); len(changesFiles) > 0 {
 			// only create a changes file if we find a spec file, ergo it's a rpm
 			// do some funky math to find the best matching changes file of pkg
 			if len(changesFiles) > 1 {
@@ -246,7 +253,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 			}
 			// no changes file, let's create one based on a spec files
 			if changesFile == "" {
-				if specFiles, _ := filepath.Glob(path.Join(params.Directory, "*spec")); len(specFiles) > 0 {
+				if specFiles, _ := fs.Glob(pkgRoot.FS(), "*spec"); len(specFiles) > 0 {
 					if len(specFiles) > 1 {
 						changesFile, _ = edlib.FuzzySearch(bundleName, specFiles, edlib.Levenshtein)
 					} else {
@@ -260,7 +267,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 
 			changesEntry := createChangesEntry(params.Message, cred.Name+"-mcpbot", cred.EMail)
 
-			content, err := os.ReadFile(changesFile)
+			content, err := pkgRoot.ReadFile(changesFile)
 			if err != nil {
 				if !os.IsNotExist(err) {
 					return nil, CommitResult{}, fmt.Errorf("failed to read changes file %s: %w", changesFile, err)
@@ -269,7 +276,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 			}
 
 			newContent := append([]byte(changesEntry), content...)
-			err = os.WriteFile(changesFile, newContent, 0644)
+			err = pkgRoot.WriteFile(changesFile, newContent, 0644)
 			if err != nil {
 				return nil, CommitResult{}, fmt.Errorf("failed to write to changes file %s: %w", changesFile, err)
 			}
@@ -293,7 +300,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 		remoteFileMap[entry.Name] = entry
 	}
 
-	localFiles, err := os.ReadDir(params.Directory)
+	localFiles, err := fs.ReadDir(pkgRoot.FS(), ".")
 	if err != nil {
 		return nil, CommitResult{}, fmt.Errorf("failed to read local directory: %w", err)
 	}
@@ -328,9 +335,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 			continue
 		}
 		localFileMap[fileName] = true
-		filePath := filepath.Join(params.Directory, fileName)
-
-		hash, err := fileMD5(filePath)
+		hash, err := fileMD5(pkgRoot, fileName)
 		if err != nil {
 			return nil, CommitResult{}, fmt.Errorf("failed to calculate md5 for %s: %w", fileName, err)
 		}
@@ -361,8 +366,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 					slog.Warn("failed to send progress notification", "error", err)
 				}
 			}
-			filePath := filepath.Join(params.Directory, fileName)
-			err := cred.uploadFile(ctx, projectName, bundleName, fileName, filePath)
+			err := cred.uploadFile(ctx, projectName, bundleName, pkgRoot, fileName)
 			if err != nil {
 				return nil, CommitResult{}, fmt.Errorf("failed to upload file %s: %w", fileName, err)
 			}
@@ -375,7 +379,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 		slog.Debug("Deleting remote files", "files", deletedFiles)
 	}
 
-	allLocalFiles, err := os.ReadDir(params.Directory)
+	allLocalFiles, err := fs.ReadDir(pkgRoot.FS(), ".")
 	if err != nil {
 		return nil, CommitResult{}, fmt.Errorf("failed to re-read local directory: %w", err)
 	}
@@ -396,12 +400,11 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 		if strings.HasPrefix(fileName, ".") {
 			continue
 		}
-		filePath := filepath.Join(params.Directory, fileName)
 		info, err := file.Info()
 		if err != nil {
 			return nil, CommitResult{}, fmt.Errorf("failed to get file info for %s: %w", fileName, err)
 		}
-		hash, err := fileMD5(filePath)
+		hash, err := fileMD5(pkgRoot, fileName)
 		if err != nil {
 			return nil, CommitResult{}, fmt.Errorf("failed to calculate md5 for %s: %w", fileName, err)
 		}
@@ -438,8 +441,8 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 	}
 
 	// Update .osc/_files cache
-	oscDir := filepath.Join(params.Directory, ".osc")
-	if _, err := os.Stat(oscDir); !os.IsNotExist(err) {
+	oscDir := ".osc"
+	if _, err := pkgRoot.Stat(oscDir); !os.IsNotExist(err) {
 		if progressToken != nil {
 			if err := req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
 				ProgressToken: progressToken,
@@ -461,7 +464,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 			} else {
 				// we need to add the XML header
 				fullFileContent := append([]byte(xml.Header), xmlData...)
-				err := os.WriteFile(filesCachePath, fullFileContent, 0644)
+				err := pkgRoot.WriteFile(filesCachePath, fullFileContent, 0644)
 				if err != nil {
 					slog.Warn("failed to write to .osc/_files", "error", err)
 				} else {
@@ -469,8 +472,8 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 				}
 			}
 			sourcesDir := filepath.Join(oscDir, "sources")
-			if _, err := os.Stat(sourcesDir); os.IsNotExist(err) {
-				os.MkdirAll(sourcesDir, 0755)
+			if _, err := pkgRoot.Stat(sourcesDir); os.IsNotExist(err) {
+				pkgRoot.MkdirAll(sourcesDir, 0755)
 			}
 			// Create _link file
 			if newRemoteFiles.Link != nil {
@@ -488,7 +491,7 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 					slog.Warn("failed to marshal _link file content", "error", err)
 				} else {
 					fullFileContent := append(xmlData, '\n')
-					err := os.WriteFile(linkFilePath, fullFileContent, 0644)
+					err := pkgRoot.WriteFile(linkFilePath, fullFileContent, 0644)
 					if err != nil {
 						slog.Warn("failed to write _link file", "error", err)
 					} else {
@@ -503,26 +506,26 @@ func (cred *OSCCredentials) Commit(ctx context.Context, req *mcp.CallToolRequest
 					continue
 				}
 
-				sourceWdPath := filepath.Join(params.Directory, entry.Name)
+				sourceWdPath := entry.Name
 				sourceCachePath := filepath.Join(sourcesDir, entry.Name)
 
-				if _, err := os.Stat(sourceWdPath); !os.IsNotExist(err) {
+				if _, err := pkgRoot.Stat(sourceWdPath); !os.IsNotExist(err) {
 					// File exists in working dir, copy it to .osc/sources
 					slog.Debug("Copying file to .osc/sources", "file", entry.Name)
-					if err := copyFile(sourceWdPath, sourceCachePath); err != nil {
+					if err := copyFile(pkgRoot, sourceWdPath, sourceCachePath); err != nil {
 						slog.Warn("failed to copy file to .osc/sources", "file", entry.Name, "error", err)
 					}
 				} else {
 					// File does not exist in working dir, it was generated on the server. Download it.
 					slog.Debug("Downloading new server-generated file", "file", entry.Name)
 					// Download to working directory
-					err := cred.downloadFile(ctx, projectName, bundleName, entry.Name, sourceWdPath)
+					err := cred.downloadFile(ctx, projectName, bundleName, entry.Name, pkgRoot, sourceWdPath)
 					if err != nil {
 						slog.Warn("failed to download new file", "file", entry.Name, "error", err)
 						continue // Don't try to copy if download failed
 					}
 					// Copy from working directory to .osc/sources
-					if err := copyFile(sourceWdPath, sourceCachePath); err != nil {
+					if err := copyFile(pkgRoot, sourceWdPath, sourceCachePath); err != nil {
 						slog.Warn("failed to copy new file to .osc/sources", "file", entry.Name, "error", err)
 					}
 				}
@@ -561,8 +564,8 @@ func (cred *OSCCredentials) getRemoteFileList(ctx context.Context, project, pkg 
 	return &dir, nil
 }
 
-func fileMD5(filePath string) (string, error) {
-	file, err := os.Open(filePath)
+func fileMD5(root *os.Root, filePath string) (string, error) {
+	file, err := root.Open(filePath)
 	if err != nil {
 		return "", err
 	}
@@ -575,14 +578,14 @@ func fileMD5(filePath string) (string, error) {
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+func copyFile(root *os.Root, src, dst string) error {
+	in, err := root.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 
-	out, err := os.Create(dst)
+	out, err := root.Create(dst)
 	if err != nil {
 		return err
 	}
@@ -592,8 +595,8 @@ func copyFile(src, dst string) error {
 	return err
 }
 
-func (cred *OSCCredentials) uploadFile(ctx context.Context, project, pkg, fileName, filePath string) error {
-	file, err := os.Open(filePath)
+func (cred *OSCCredentials) uploadFile(ctx context.Context, project, pkg string, root *os.Root, fileName string) error {
+	file, err := root.Open(fileName)
 	if err != nil {
 		return err
 	}
@@ -625,7 +628,7 @@ func (cred *OSCCredentials) uploadFile(ctx context.Context, project, pkg, fileNa
 	return nil
 }
 
-func (cred *OSCCredentials) downloadFile(ctx context.Context, project, pkg, fileName, destinationPath string) error {
+func (cred *OSCCredentials) downloadFile(ctx context.Context, project, pkg, fileName string, root *os.Root, destinationPath string) error {
 	url := fmt.Sprintf("%s/source/%s/%s/%s", cred.GetAPiAddr(), project, pkg, fileName)
 	req, err := cred.buildRequest(ctx, "GET", url, nil)
 	if err != nil {
@@ -642,7 +645,7 @@ func (cred *OSCCredentials) downloadFile(ctx context.Context, project, pkg, file
 		return fmt.Errorf("failed to download file: status %s, body: %s", resp.Status, string(body))
 	}
 
-	outFile, err := os.Create(destinationPath)
+	outFile, err := root.Create(destinationPath)
 	if err != nil {
 		return err
 	}

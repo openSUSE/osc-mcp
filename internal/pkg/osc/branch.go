@@ -117,8 +117,16 @@ func (cred OSCCredentials) BranchBundle(ctx context.Context, req *mcp.CallToolRe
 		slog.Info("branch already exists, checking it out", "project", targetProject, "package", targetPackage)
 	}
 
-	checkoutDir := filepath.Join(cred.TempDir, targetProject, targetPackage)
+	checkoutRel, err := cred.workdirJoin(targetProject, targetPackage)
+	if err != nil {
+		return nil, BranchResult{}, err
+	}
+	checkoutDir := filepath.Join(cred.TempDir, checkoutRel)
 	if _, err := os.Stat(checkoutDir); err == nil { // directory exists
+		// make sure no symlink leads out of the working directory
+		if checkoutDir, err = cred.workdirPackageDir(targetProject, targetPackage); err != nil {
+			return nil, BranchResult{}, err
+		}
 		cmd := exec.CommandContext(ctx, "osc", "update")
 		cmd.Dir = checkoutDir
 		output, err := cmd.CombinedOutput()
