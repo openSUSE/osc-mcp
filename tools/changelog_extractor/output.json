@@ -1,0 +1,14 @@
+{
+  "name": "warewulf4",
+  "version": "4.6.0",
+  "changelog": "- updated to 4.6.0 which is without any functional changes to 4.6.0rc3\n- removed WWWORKER-overwrites-runtime.NumCPU.patch as upstream \n- added fixup-pdf-build.patch to build pdf which is published now\n  in the warewul4-reference package",
+  "added_files": [
+    "fixup-pdf-build.patch",
+    "warewulf-4.6.0.obscpio"
+  ],
+  "removed_files": [
+    "WWWORKER-overwrites-runtime.NumCPU.patch",
+    "warewulf-4.6.0rc3.obscpio"
+  ],
+  "source": ""
+}

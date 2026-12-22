@@ -1,8 +1,9 @@
 name: release
 
 on:
-  release:
-    types: [created]
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: write
@@ -35,7 +36,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build binaries
+      - name: Build binary
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -45,12 +46,8 @@ jobs:
           mkdir -p dist
           ext=""
           if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-          for cmd in . ./tools/parse_log ./tools/write-report; do
-            name="$(basename "$cmd")"
-            if [ "$cmd" = "." ]; then name="osc-mcp"; fi
-            echo "Building $name for $GOOS/$GOARCH"
-            go build -trimpath -ldflags "-s -w" -o "dist/${name}${ext}" "$cmd"
-          done
+          echo "Building osc-mcp for $GOOS/$GOARCH"
+          go build -trimpath -ldflags "-s -w" -o "dist/osc-mcp${ext}" .
 
       - name: Package archives
         run: |
@@ -65,6 +62,9 @@ jobs:
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
           files: ${{ env.ASSET }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
