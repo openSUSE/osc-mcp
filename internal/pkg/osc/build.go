@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"time"
 
@@ -70,7 +69,10 @@ func (cred *OSCCredentials) RunServices(ctx context.Context, req *mcp.CallToolRe
 		cmdlineCfg = append(cmdlineCfg, "--config", configFile)
 	}
 
-	cmdDir := filepath.Join(cred.TempDir, params.ProjectName, params.BundleName)
+	cmdDir, err := cred.workdirPackageDir(params.ProjectName, params.BundleName)
+	if err != nil {
+		return nil, RunServicesResult{Success: false}, err
+	}
 	progressToken := req.Params.GetProgressToken()
 
 	var outAll bytes.Buffer
@@ -150,7 +152,10 @@ func (cred *OSCCredentials) Build(ctx context.Context, req *mcp.CallToolRequest,
 		cmdline = append(cmdline, "--config", configFile)
 	}
 
-	cmdDir := filepath.Join(cred.TempDir, params.ProjectName, params.BundleName)
+	cmdDir, err := cred.workdirPackageDir(params.ProjectName, params.BundleName)
+	if err != nil {
+		return nil, result, err
+	}
 	progressToken := req.Params.GetProgressToken()
 
 	dist := params.Distribution
